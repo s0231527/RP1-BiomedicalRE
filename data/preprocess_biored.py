@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT_DIR = PROJECT_ROOT / "data" / "biored" / "original"
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "data" / "biored" / "processed"
 SPLITS = {
@@ -115,9 +115,9 @@ def collect_document(doc: dict[str, Any]) -> tuple[str, dict, list[dict]]:
 
 
 def insert_markers(
-    passage: str,
-    concepts: dict,
-    concept_markers: dict[str, str],
+        passage: str,
+        concepts: dict,
+        concept_markers: dict[str, str],
 ) -> tuple[str, dict]:
     """Mark all mentions and return marked passage plus updated concept offsets."""
     mentions = []
@@ -202,7 +202,7 @@ def preprocess_document(doc: dict, mode: str) -> dict:
             marked_passage, _ = insert_markers(
                 passage, pair_concepts, {c1: "E1", c2: "E2"}
             )
-            output[f"{doc_id}_{pair_index}"] = {
+            output[pair_index] = {
                 "doc_id": doc_id,
                 "text": marked_passage,
                 "relation": pair["relation"],
@@ -221,19 +221,44 @@ def output_filename(split: str, mode: str) -> str:
 
 def preprocess_dataset(mode: str, input_dir: Path, output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
+
     for split, filename in SPLITS.items():
         input_path = input_dir / filename
+
         if not input_path.is_file():
-            raise FileNotFoundError(f"BioRED input file not found: {input_path}")
+            raise FileNotFoundError(
+                f"BioRED input file not found: {input_path}"
+            )
 
         print(f"Preprocessing {split}: {input_path}")
-        output_data: dict = {}
+
+        output_data = {}
+        sample_id = 0
+
         for document in load_bioc_documents(input_path):
-            output_data.update(preprocess_document(document, mode))
+
+            if mode == "pair":
+                document_data = preprocess_document_pairs(document)
+
+                for record in document_data.values():
+                    output_data[sample_id] = record
+                    sample_id += 1
+
+            else:
+                output_data.update(
+                    preprocess_document(document, mode)
+                )
 
         destination = output_dir / output_filename(split, mode)
+
         with destination.open("w", encoding="utf-8") as handle:
-            json.dump(output_data, handle, indent=2, ensure_ascii=False)
+            json.dump(
+                output_data,
+                handle,
+                indent=2,
+                ensure_ascii=False
+            )
+
         print(f"  Saved {len(output_data):,} records to {destination}")
 
 
@@ -251,6 +276,134 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR,
                         help="Directory in which processed JSON files are written.")
     return parser
+
+
+def preprocess_document_pairs(doc: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """Generate concept-pair samples using the original preprocessing logic."""
+
+    doc_id = str(doc["id"])
+
+    # Original passage and concept collection logic
+    unified_passage = ""
+    concepts = {}
+
+    for passage in doc["passages"]:
+        unified_passage += passage["text"] + " "
+
+        for annotation in passage["annotations"]:
+            concept_id = annotation["infons"]["identifier"]
+
+            entity = {
+                "text": annotation["text"],
+                "offset": annotation["locations"][0]["offset"],
+                "length": annotation["locations"][0]["length"],
+            }
+
+            if concept_id not in concepts:
+                concepts[concept_id] = {
+                    "entities": [entity],
+                    "type": annotation["infons"]["type"],
+                }
+            else:
+                concepts[concept_id]["entities"].append(entity)
+
+    concept_list = list(concepts.keys())
+    output = {}
+
+    # Generate every unordered concept pair
+    pair_index = 0
+
+    for i in range(len(concept_list)):
+        for j in range(i + 1, len(concept_list)):
+            concept1_id = concept_list[i]
+            concept2_id = concept_list[j]
+
+            concept1 = concepts[concept1_id]
+            concept2 = concepts[concept2_id]
+
+            # Copy entities so entity_nr does not leak into other pairs
+            concept1_entities = [
+                {**entity, "entity_nr": 1}
+                for entity in concept1["entities"]
+            ]
+            concept2_entities = [
+                {**entity, "entity_nr": 2}
+                for entity in concept2["entities"]
+            ]
+
+            sorted_entities = sorted(
+                concept1_entities + concept2_entities,
+                key=lambda x: x["offset"],
+            )
+
+            # Original relation matching logic
+            is_relation = 0
+            relation_type = None
+
+            for relation in doc.get("relations", []):
+                infons = relation["infons"]
+
+                if (
+                        (
+                                infons["entity1"] == concept1_id
+                                and infons["entity2"] == concept2_id
+                        )
+                        or
+                        (
+                                infons["entity2"] == concept1_id
+                                and infons["entity1"] == concept2_id
+                        )
+                ):
+                    is_relation = 1
+                    relation_type = infons["type"]
+
+            # Original marker insertion logic
+            relation_specific_passage = unified_passage
+            offset_incr = 0
+
+            for entity in sorted_entities:
+                entity_nr = entity["entity_nr"]
+
+                concept_type = (
+                    concept1["type"]
+                    if entity_nr == 1
+                    else concept2["type"]
+                )
+
+                extra_char_count = 11 + len(concept_type)
+
+                begin = entity["offset"] + offset_incr
+                end = begin + entity["length"]
+
+                if entity_nr == 1:
+                    begin_marker = f"[E1][{concept_type}]"
+                    end_marker = r"[\E1]"
+                else:
+                    begin_marker = f"[E2][{concept_type}]"
+                    end_marker = r"[\E2]"
+
+                marked_entity = (
+                        begin_marker + entity["text"] + end_marker
+                )
+
+                relation_specific_passage = (
+                        relation_specific_passage[:begin]
+                        + marked_entity
+                        + relation_specific_passage[end:]
+                )
+
+                offset_incr += extra_char_count
+
+            output[pair_index] = {
+                "doc_id": doc_id,
+                "text": relation_specific_passage,
+                "relation": is_relation,
+                "type": relation_type,
+            }
+
+            pair_index += 1
+
+    return output
 
 
 def main() -> None:
