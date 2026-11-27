@@ -13,20 +13,24 @@ The repository is organized into the following Python modules:
 ```text
 repository/
 │
-├── config.py       # Experiment configuration and encoder definitions
-├── data.py         # Dataset loading, parsing, and preprocessing
-├── encoders.py     # Transformer-based document encoders
-├── heads.py        # Classification heads
-├── losses.py       # Loss function implementations
-├── metrics.py      # Evaluation metrics and timing statistics
-├── model.py        # Main relation extraction model
-├── train.py        # Main entry point for running experiments
-├── trainer.py      # Training and evaluation loop
-├── utils.py        # Utility functions (seeding, device management)
+├── config.py                   # Experiment configuration and encoder definitions
+├── data.py                     # Dataset loading, parsing, and preprocessing
+├── encoders.py                 # Transformer-based document encoders
+├── heads.py                    # Classification heads
+├── losses.py                   # Loss function implementations
+├── metrics.py                  # Evaluation metrics and timing statistics
+├── model.py                    # Main relation extraction model
+├── train.py                    # Main entry point for running experiments
+├── trainer.py                  # Training and evaluation loop
+├── utils.py                    # Utility functions (seeding, device management)
 │
 ├── requirements.txt
-├── data/           # Processed BioRED datasets (not included)
-└── runs/           # Experiment outputs (generated automatically)
+├── data/                       # BioRED dataset
+│   ├── biored
+│   │    ├── original           # The original files
+│   │    └── processed          # Processed BioRED data files acquired from the original
+│   └──preprocess_biored.py     # Scripts to process BioRED data files
+└── runs/                       # Experiment outputs (generated automatically)
 ```
 
 ## 1. Installation
@@ -69,26 +73,189 @@ The code automatically selects a GPU when CUDA is available. Otherwise, it falls
 
 ## 2. Dataset Preparation
 
-The experiments use the BioRED dataset. The processed datasets must be provided as JSON files.
+Before running experiments, the original BioRED dataset must be preprocessed into the format expected by the relation extraction models.
 
-The default data directory is:
+This repository provides a command-line preprocessing script, `preprocess_biored.py`, which supports three preprocessing strategies:
+
+- **Plain:** Converts the original BioRED data without inserting entity markers.
+- **Document-level:** Inserts entity markers for all concepts in an abstract.
+- **Per-concept-pair:** Creates a separate sample for every candidate concept pair, marking the two concepts as E1 and E2.
+
+### 2.1. Dataset Directory Structure
+
+Place the original BioRED BioC JSON files in `data/biored/original/`.
+
+The directory structure should look like this:
+
+```text
+data/
+└── biored/
+    ├── original/
+    │   ├── Train.BioC.JSON
+    │   ├── Dev.BioC.JSON
+    │   └── Test.BioC.JSON
+    │
+    └── processed/
+        └── (generated automatically)
+```
+
+The processed directory is created automatically if it does not exist.
+
+### 2.2. Preprocessing
+
+Run `preprocess_biored.py` from the repository root to preprocess the original BioRED files.
+
+The preprocessing strategy is selected using the `--mode` argument.
+
+#### Mode 1: Plain preprocessing
+
+Converts the original BioRED data into a document-level JSON representation without inserting entity markers.
+
+```bash
+python preprocess_biored.py --mode plain
+```
+
+Generated files:
 
 ```text
 data/biored/processed/
+├── train.JSON
+├── dev.JSON
+└── test.JSON
 ```
 
-The expected files depend on the selected paradigm.
+This mode preserves the original concept annotations and candidate concept pairs, including their binary relation labels.
+
+#### Mode 2: Document-level entity marking
+
+Processes each abstract as a single document and inserts markers around all entity mentions.
+
+Each unique concept receives a document-local entity identifier (`E1`, `E2`, `E3`, etc.). All mentions belonging to the same concept receive the same identifier.
+
+For example:
+
+```text
+[E1]Aspirin[\E1] is used to treat [E2]fever[\E2].
+```
+
+Run:
+
+```bash
+python preprocess_biored.py --mode document
+```
+
+Generated files:
+
+```text
+data/biored/processed/
+├── train_marked.JSON
+├── dev_marked.JSON
+└── test_marked.JSON
+```
+
+This format is used by **Paradigm 1**, where an entire abstract is encoded in a single forward pass.
+
+#### Mode 3: Per-concept-pair entity marking
+
+Creates a separate sample for every possible concept pair in an abstract.
+
+For each sample, the two concepts are marked as `E1` and `E2`, respectively. All mentions belonging to the same concept receive the corresponding marker.
+
+For example:
+
+```text
+[E1]Aspirin[\E1] is used to treat [E2]fever[\E2].
+```
+
+Run:
+
+```bash
+python preprocess_biored.py --mode pair
+```
+
+Generated files:
+
+```text
+data/biored/processed/
+├── train_per_concept_pair.JSON
+├── dev_per_concept_pair.JSON
+└── test_per_concept_pair.JSON
+```
+
+Each sample contains:
+
+- `doc_id`: Identifier of the original document.
+- `text`: Abstract text with entity markers.
+- `relation`: Binary relation label (`1` or `0`).
+
+This format is used by **Paradigm 2**, where every candidate concept pair is processed independently.
+
+### 2.3. Custom Input and Output Directories
+
+By default, the preprocessor uses:
+
+- Input directory: `data/biored/original/`
+- Output directory: `data/biored/processed/`
+
+Both directories can be overridden through command-line arguments:
+
+```bash
+python preprocess_biored.py \
+    --mode pair \
+    --input-dir data/biored/original \
+    --output-dir data/biored/processed
+```
+
+### 2.4. Processed Dataset Formats
+
+The expected processed dataset depends on the selected experimental paradigm.
 
 | File | Description |
 |---|---|
-| `train_marked.JSON` | Training data for Paradigm 1 |
-| `dev_marked.JSON` | Development data for Paradigm 1 |
-| `test_marked.JSON` | Test data for Paradigm 1 |
-| `train_per_concept_pair.JSON` | Training data for Paradigm 2 |
-| `dev_per_concept_pair.JSON` | Development data for Paradigm 2 |
-| `test_per_concept_pair.JSON` | Test data for Paradigm 2 |
+| `train.JSON` | Unmarked training data |
+| `dev.JSON` | Unmarked development data |
+| `test.JSON` | Unmarked test data |
+| `train_marked.JSON` | Document-level training data (Paradigm 1) |
+| `dev_marked.JSON` | Document-level development data (Paradigm 1) |
+| `test_marked.JSON` | Document-level test data (Paradigm 1) |
+| `train_per_concept_pair.JSON` | Concept-pair training data (Paradigm 2) |
+| `dev_per_concept_pair.JSON` | Concept-pair development data (Paradigm 2) |
+| `test_per_concept_pair.JSON` | Concept-pair test data (Paradigm 2) |
 
-The dataset files are not included in this repository and must be prepared separately.
+### 2.5. Dataset Structure
+
+The processed datasets use binary relation labels:
+
+- `1`: A relation exists between the two concepts.
+- `0`: No relation exists between the two concepts.
+
+For Paradigm 1, each JSON entry represents an entire document and contains:
+
+- `passage`: The document text, including entity markers.
+- `concepts`: Biomedical concepts and their entity mentions.
+- `concept_pairs`: All candidate concept pairs and their relation labels.
+
+For Paradigm 2, each JSON entry represents a single candidate concept pair and contains:
+
+- `doc_id`: Original document identifier.
+- `text`: Document text with the two concepts explicitly marked.
+- `relation`: Binary relation label.
+
+Entity markers follow this convention:
+
+| Marker | Description |
+|---|---|
+| `[E1]...[\E1]` | First concept in the candidate pair |
+| `[E2]...[\E2]` | Second concept in the candidate pair |
+
+### 2.6. Important Notes
+
+- The original BioRED BioC JSON files must be available before preprocessing.
+- Preprocessing must be performed before running experiments.
+- Use `document` for Paradigm 1 and `pair` for Paradigm 2.
+- The `plain` mode generates unmarked data and is not the standard input format for the two marked experimental paradigms.
+- The preprocessor preserves the original document identifiers to allow concept-pair samples to be associated with their source abstracts.
+- Entity offsets are adjusted when markers are inserted, ensuring that the annotated entity mentions remain aligned with the resulting text.
 
 ### Paradigm 1: Document-level processing
 
